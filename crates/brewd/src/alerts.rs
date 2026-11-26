@@ -138,8 +138,9 @@ impl Alerts {
     }
 
     pub fn ack(&mut self, id: u64, now: Timestamp) -> bool {
-        let record = self.book.ack(id, now);
-        self.record_one(record)
+        let records = self.book.ack(id, now);
+        self.record(&records);
+        !records.is_empty()
     }
 
     pub fn snooze(&mut self, id: u64, until: Timestamp, now: Timestamp) -> bool {

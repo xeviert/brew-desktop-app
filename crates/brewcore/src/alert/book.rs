@@ -67,6 +67,10 @@ impl Alert {
 pub struct AlertBook {
     next_id: u64,
     alerts: Vec<Alert>,
+    /// Latched milestones acked away, per batch. A latched rule keeps saying raise, so
+    /// without this the next burst would raise it again.
+    #[serde(default)]
+    passed: Vec<(i64, Rule)>,
 }
 
 impl AlertBook {
@@ -76,6 +80,7 @@ impl AlertBook {
         Self {
             next_id: u64::try_from(now.as_secs()).unwrap_or(0) * 1_000,
             alerts: Vec::new(),
+            passed: Vec::new(),
         }
     }
 
@@ -104,6 +109,13 @@ impl AlertBook {
             let key = (watch.batch_id, rule, device.as_deref());
             let active = self.alerts.iter().position(|a| a.key() == key);
             match (verdict, active) {
+                (Verdict::Raise { .. }, None) if self.passed.contains(&(watch.batch_id, rule)) => {}
+                // Acked before acking ended milestones; finish what that ack meant.
+                (Verdict::Raise { .. }, Some(i))
+                    if rule.is_latched() && self.alerts[i].acked_at.is_some() =>
+                {
+                    out.push(self.pass(i, now));
+                }
                 (Verdict::Raise { detail }, None) => {
                     let alert = Alert {
                         id: self.next_id,
@@ -152,12 +164,30 @@ impl AlertBook {
             .collect()
     }
 
-    /// No more notifications for this alert; it stays raised until its rule clears.
-    pub fn ack(&mut self, id: u64, now: Timestamp) -> Option<LogRecord> {
-        let alert = self.alerts.iter_mut().find(|a| a.id == id)?;
+    /// No more notifications for this alert; it stays raised until its rule clears. A
+    /// latched milestone never clears, so acking one ends it. Empty when `id` isn't
+    /// raised.
+    pub fn ack(&mut self, id: u64, now: Timestamp) -> Vec<LogRecord> {
+        let Some(i) = self.alerts.iter().position(|a| a.id == id) else {
+            return Vec::new();
+        };
+        let alert = &mut self.alerts[i];
         alert.acked_at = Some(now);
         alert.snoozed_until = None;
-        Some(alert.record(now, LogEvent::Acked, String::new()))
+        let mut out = vec![alert.record(now, LogEvent::Acked, String::new())];
+        if alert.rule.is_latched() {
+            out.push(self.pass(i, now));
+        }
+        out
+    }
+
+    fn pass(&mut self, i: usize, now: Timestamp) -> LogRecord {
+        let alert = self.alerts.remove(i);
+        let passed = (alert.batch_id, alert.rule);
+        if !self.passed.contains(&passed) {
+            self.passed.push(passed);
+        }
+        alert.record(now, LogEvent::Cleared, "milestone acknowledged".into())
     }
 
     /// Notify again at `until` if it still holds and nobody has acked it.
@@ -326,7 +356,68 @@ mod tests {
         book.snooze(id, at(600), at(500));
         book.ack(id, at(550));
         assert!(book.due(at(700)).is_empty());
-        assert!(book.ack(999, at(700)).is_none());
+        assert!(book.ack(999, at(700)).is_empty());
+    }
+
+    #[test]
+    fn acking_a_milestone_ends_it_for_good() {
+        let w = watch(1);
+        let mut book = AlertBook::new(at(0));
+        book.step(&w, vec![cond(Rule::SugarBreak, raise("⅓"))], at(1));
+        let id = book.alerts()[0].id;
+
+        let out = book.ack(id, at(2));
+        assert_eq!(
+            events(&out),
+            [
+                (Rule::SugarBreak, LogEvent::Acked),
+                (Rule::SugarBreak, LogEvent::Cleared)
+            ]
+        );
+        assert!(book.alerts().is_empty());
+        assert!(
+            book.step(&w, vec![cond(Rule::SugarBreak, raise("⅓"))], at(3))
+                .is_empty()
+        );
+
+        let json = serde_json::to_string(&book).unwrap();
+        let mut reopened: AlertBook = serde_json::from_str(&json).unwrap();
+        assert!(
+            reopened
+                .step(&w, vec![cond(Rule::SugarBreak, raise("⅓"))], at(4))
+                .is_empty()
+        );
+        let other = reopened.step(&watch(2), vec![cond(Rule::SugarBreak, raise("⅓"))], at(5));
+        assert_eq!(events(&other), [(Rule::SugarBreak, LogEvent::Raised)]);
+    }
+
+    #[test]
+    fn acking_anything_else_leaves_it_raised() {
+        let w = watch(1);
+        let mut book = AlertBook::new(at(0));
+        book.step(&w, vec![cond(Rule::Stalled, raise("flat"))], at(1));
+        let out = book.ack(book.alerts()[0].id, at(2));
+        assert_eq!(events(&out), [(Rule::Stalled, LogEvent::Acked)]);
+        assert_eq!(book.alerts().len(), 1);
+    }
+
+    #[test]
+    fn a_milestone_acked_by_an_older_book_is_ended_on_the_next_step() {
+        let w = watch(1);
+        let mut book = AlertBook::new(at(0));
+        book.step(&w, vec![cond(Rule::TargetSg, raise("target"))], at(1));
+        book.alerts[0].acked_at = Some(at(2));
+        let mut json: serde_json::Value = serde_json::to_value(&book).unwrap();
+        json.as_object_mut().unwrap().remove("passed");
+        let mut old: AlertBook = serde_json::from_value(json).unwrap();
+
+        let out = old.step(&w, vec![cond(Rule::TargetSg, raise("target"))], at(3));
+        assert_eq!(events(&out), [(Rule::TargetSg, LogEvent::Cleared)]);
+        assert!(old.alerts().is_empty());
+        assert!(
+            old.step(&w, vec![cond(Rule::TargetSg, raise("target"))], at(4))
+                .is_empty()
+        );
     }
 
     #[test]

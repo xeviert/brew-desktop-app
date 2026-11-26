@@ -105,6 +105,11 @@ impl Rule {
             Rule::Overdue => "overdue",
         }
     }
+
+    /// A milestone: once reached it never says clear, so an ack is what ends it.
+    pub fn is_latched(self) -> bool {
+        matches!(self, Rule::SugarBreak | Rule::TargetSg)
+    }
 }
 
 impl std::str::FromStr for Rule {
