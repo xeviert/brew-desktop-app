@@ -122,7 +122,21 @@ fn gravity(
             let sg = e
                 .fitted_sg
                 .map_or_else(String::new, |sg| format!("SG {sg:.3}, "));
-            let flat = |since: Timestamp| format!("{sg}flat for {}", span(since.secs_until(e.at)));
+            // An alert's detail is written once, at the first flat evaluation, when
+            // `since` is `e.at`: the window the slope was fitted over is what says
+            // how long it has been flat.
+            let flat = |since: Timestamp| {
+                let mut s = format!(
+                    "{sg}moving {:.4}/day over the last {}",
+                    e.slope_sg_per_day.unwrap_or(0.0).abs(),
+                    span(watch.stability.window_secs),
+                );
+                let held = since.secs_until(e.at);
+                if held >= 3_600 {
+                    s.push_str(&format!(", flat for {}", span(held)));
+                }
+                s
+            };
             match e.state {
                 Stability::Active => (Verdict::Clear, Verdict::Clear),
                 Stability::Stable {
@@ -533,7 +547,11 @@ mod tests {
 
         let done = buffers("ispindel", "gravity", ferment(6 * 24 * HOUR, 1));
         let conds = evaluate(&w, &done, at(6 * 24 * HOUR));
-        assert!(raised(verdict(&conds, Rule::Finished)), "{conds:?}");
+        let Verdict::Raise { detail } = verdict(&conds, Rule::Finished) else {
+            panic!("{conds:?}");
+        };
+        assert!(detail.contains("/day over the last 1 d"), "{detail}");
+        assert!(!detail.contains("0 min"), "{detail}");
         assert_eq!(verdict(&conds, Rule::Stalled), &Verdict::Clear);
     }
 
