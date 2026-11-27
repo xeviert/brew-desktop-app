@@ -503,7 +503,7 @@ mod tests {
                 Category, NewIngredient, NewLot, NewYeastStrain, create_ingredient, create_lot,
                 create_yeast_strain,
             },
-            tier1::{create_source, create_stream},
+            tier1::{create_source, create_stream, set_stream_metric},
             timeline::{bind_stream, record_pitch},
         },
         units::{Celsius, Quantity, Unit},
@@ -659,6 +659,40 @@ mod tests {
 
         let no_unit = build_watches(&conn, &config(None)).unwrap();
         assert!(no_unit[0].gravity.is_none(), "no unit, no gravity rule");
+    }
+
+    /// esp32-1's probe hangs in the fridge air: relabelled `fridge_temp_c`, it is
+    /// not the beer, and the band is judged on the iSpindle's own thermometer.
+    #[test]
+    fn a_fridge_air_probe_leaves_the_temp_feed_to_the_ispindel() {
+        let mut conn = db();
+        let id = pitched(&conn, "SELTZER-001");
+        let ispindel = journal(
+            &mut conn,
+            "ispindel-1.csv",
+            &[
+                ("gravity", Metric::Sg),
+                ("temperature", Metric::GravityTempC),
+            ],
+        );
+        let probe = journal(&mut conn, "esp32-1.csv", &[("vessel_temp", Metric::TempC)]);
+        let tx = conn.transaction().unwrap();
+        set_stream_metric(&tx, probe[0], Metric::FridgeTempC).unwrap();
+        tx.commit().unwrap();
+        bind(&conn, id, &ispindel);
+        bind(&conn, id, &probe);
+
+        let w = &build_watches(&conn, &config(Some(IspindelUnit::Sg))).unwrap()[0];
+        let t = w.temp.as_ref().unwrap();
+        assert_eq!(
+            (t.device.as_str(), t.column.as_str()),
+            ("ispindel-1", "temperature")
+        );
+        assert_eq!(
+            w.devices,
+            ["esp32-1", "ispindel-1"],
+            "still watched for silence"
+        );
     }
 
     #[test]

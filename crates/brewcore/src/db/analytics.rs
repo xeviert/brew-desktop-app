@@ -559,6 +559,32 @@ mod tests {
         );
     }
 
+    /// A probe in the fridge air swings far ahead of the beer. With no `temp_c`
+    /// sensor, the median is the iSpindle's own.
+    #[test]
+    fn a_fridge_probe_is_not_the_ferment_temperature() {
+        let mut conn = db();
+        let id = batch(&conn, "SELTZER-001", None, Some(1.045));
+        set_pitched_at(&conn, id, T0).unwrap();
+        let span = (14 * DAY, 15 * 60);
+        stream(&mut conn, id, Metric::Sg, "ispindel", span, gravity_at);
+        stream(&mut conn, id, Metric::FridgeTempC, "fridge", span, |h| {
+            if (h as i64) % 2 == 0 { 12.0 } else { 22.0 }
+        });
+        let ispindel = stream(
+            &mut conn,
+            id,
+            Metric::GravityTempC,
+            "ispindel-temp",
+            span,
+            |_| 18.5,
+        );
+
+        let temp = value(batch_metrics(&conn, id, &params()).unwrap().ferm_temp);
+        assert_eq!(temp.stream_id, ispindel);
+        assert_eq!(temp.spread.median, 18.5);
+    }
+
     /// The curve metrics say why; the recorded ones still come through.
     #[test]
     fn a_manual_only_batch_gives_reasons_for_the_curve() {

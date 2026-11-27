@@ -367,3 +367,79 @@ async fn rebuild_deletes_then_rereads_every_rotated_file_and_the_live_one() {
     );
     assert_eq!(rig.state(id).byte_offset, live.len() as u64);
 }
+
+/// One probe's column, from `start`, a minute apart.
+fn probe_journal(column: &str, start: i64, rows: usize) -> String {
+    let mut out = format!("time,{column}\n");
+    for i in 0..rows as i64 {
+        out.push_str(&format!("{},17.{}\n", start + 60 * i, i % 10));
+    }
+    out
+}
+
+/// esp32-1's fridge-air probe: published as `vessel_temp`, said in the app to measure
+/// the fridge, then renamed on the device to `chamber_temp`. Old and new rows are one
+/// `fridge_temp_c` series, through the rotation and through a Rebuild.
+#[tokio::test]
+async fn a_relabelled_probe_renamed_on_the_device_stays_one_stream() {
+    const T: i64 = 1_790_000_000;
+    let before = probe_journal("vessel_temp", T, 10);
+    let server = FixtureServer::start("/journals/esp32-1.csv", before).await;
+    let rig = Rig::new(&server);
+    let (id, mut source) = rig.add("esp32-1.csv").await;
+    source.poll().await.expect("first poll");
+    let probe = rig
+        .db
+        .read(|conn| tier1::stream_ids_for(conn, id))
+        .expect("streams")[&Metric::TempC];
+    rig.db
+        .write(|conn| {
+            let tx = conn.transaction()?;
+            tier1::set_stream_metric(&tx, probe, Metric::FridgeTempC)?;
+            Ok(tx.commit()?)
+        })
+        .expect("relabel");
+
+    // Five more rows land before the rename, unread; then the fresh file.
+    let rotated_name = format!("esp32-1.{}.csv", T + 900);
+    let rotated = probe_journal("vessel_temp", T, 15);
+    let live = probe_journal("chamber_temp", T + 960, 3);
+    server.serve_also(
+        format!("/journals/{rotated_name}"),
+        "text/csv",
+        rotated.clone(),
+    );
+    server.set_body(live.clone());
+    listing(
+        &server,
+        &[(&rotated_name, rotated.len()), ("esp32-1.csv", live.len())],
+    );
+
+    source.poll().await.expect("the rotation poll");
+    source.poll().await.expect("the next poll");
+    let expected: Vec<_> = (0..15)
+        .map(|i| T + 60 * i)
+        .chain((0..3).map(|i| T + 960 + 60 * i))
+        .map(Timestamp::from_secs)
+        .collect();
+    // Counted in SQL: `stream_ids_for` is a map by metric, so a second
+    // `fridge_temp_c` stream would hide in it.
+    let one_stream = |rig: &Rig| {
+        let streams: Vec<(i64, Metric)> = rig
+            .db
+            .read(|conn| {
+                let mut stmt = conn.prepare("SELECT id, metric FROM stream WHERE source_id = ?")?;
+                let rows = stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .expect("streams");
+        assert_eq!(streams, [(probe, Metric::FridgeTempC)]);
+        assert_eq!(rig.times(id, Metric::FridgeTempC), expected);
+    };
+    one_stream(&rig);
+    assert_eq!(rig.state(id).last_error, None);
+
+    let report = source.rebuild().await.expect("rebuild");
+    assert_eq!(report.fault, None);
+    one_stream(&rig);
+}

@@ -271,10 +271,10 @@ pub(crate) mod tests {
 
     fn probe() -> Device {
         Device {
-            name: "esp32-1".into(),
+            name: "ispindel-1".into(),
             columns: vec![Column {
                 topic: "t".into(),
-                column: "vessel_temp".into(),
+                column: "temperature".into(),
             }],
         }
     }
@@ -285,11 +285,11 @@ pub(crate) mod tests {
             code: "SELTZER-007".into(),
             gravity: None,
             temp: Some(Feed {
-                device: "esp32-1".into(),
-                column: "vessel_temp".into(),
+                device: "ispindel-1".into(),
+                column: "temperature".into(),
                 since: T0,
             }),
-            devices: vec!["esp32-1".into()],
+            devices: vec!["ispindel-1".into()],
             og: None,
             expected_fg: None,
             target_sg: None,
@@ -363,23 +363,23 @@ pub(crate) mod tests {
         std::fs::create_dir(&journals).unwrap();
         let rotated_at = T0.as_secs() + 300;
         std::fs::write(
-            journals.join(format!("esp32-1.{rotated_at}.csv")),
+            journals.join(format!("ispindel-1.{rotated_at}.csv")),
             format!(
-                "time,vessel_temp\n{},21.0\n{},21.0\n",
+                "time,temperature\n{},21.0\n{},21.0\n",
                 T0.as_secs(),
                 T0.as_secs() + 300
             ),
         )
         .unwrap();
         std::fs::write(
-            journals.join("esp32-1.csv"),
-            format!("time,vessel_temp\n{},21.0\n", T0.as_secs() + 600),
+            journals.join("ispindel-1.csv"),
+            format!("time,temperature\n{},21.0\n", T0.as_secs() + 600),
         )
         .unwrap();
         // Long rotated away: outside the retention, never read.
         std::fs::write(
-            journals.join("esp32-1.1000.csv"),
-            "time,vessel_temp\n1000,99\n",
+            journals.join("ispindel-1.1000.csv"),
+            "time,temperature\n1000,99\n",
         )
         .unwrap();
 

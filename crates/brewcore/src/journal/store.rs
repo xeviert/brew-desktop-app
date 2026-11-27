@@ -225,13 +225,18 @@ fn annotations<D: Dialect>(rows: &[D::Row]) -> Vec<tier1::NewAnnotation<'_>> {
 /// is created only for a metric that actually carried a value — [`Dialect::readings`]
 /// already skips the absent ones, so a fermenter with no room probe never grows an
 /// empty series for the UI to draw.
+///
+/// A column with no stream of its own joins one that was moved to its metric: a probe
+/// relabelled with `set_stream_metric` and then renamed on the device to match keeps
+/// one series, instead of the new column starting a second stream for that metric.
 fn fan_out<D: Dialect>(
     tx: &rusqlite::Transaction<'_>,
     source_id: i64,
     rows: &[D::Row],
 ) -> Result<(Vec<tier1::NewReading>, usize)> {
     let mut streams = tier1::ingest_stream_ids(tx, source_id)?;
-    let known = streams.len();
+    let by_metric = tier1::stream_ids_for(tx, source_id)?;
+    let mut created = 0;
     let mut out = Vec::with_capacity(rows.len() * 4);
 
     for row in rows {
@@ -240,7 +245,13 @@ fn fan_out<D: Dialect>(
             let stream_id = match streams.get(&metric) {
                 Some(id) => *id,
                 None => {
-                    let id = tier1::create_stream(tx, source_id, column, metric)?;
+                    let id = match by_metric.get(&metric) {
+                        Some(id) => *id,
+                        None => {
+                            created += 1;
+                            tier1::create_stream(tx, source_id, column, metric)?
+                        }
+                    };
                     streams.insert(metric, id);
                     id
                 }
@@ -249,5 +260,5 @@ fn fan_out<D: Dialect>(
         }
     }
 
-    Ok((out, streams.len() - known))
+    Ok((out, created))
 }

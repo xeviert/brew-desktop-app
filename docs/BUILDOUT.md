@@ -650,9 +650,10 @@ laptop is shut. The desktop app does everything else.
 **Vb. Firmware and broker** (lands with the Phase 0 v2 spikes)
 - [x] ESPHome config committed to the repo: `firmware/esp32-1.yaml`, secrets in
       `firmware/secrets.yaml`, gitignored (`secrets.example.yaml` committed)
-- [x] Probes addressed by OneWire address, never by bus order: vessel probe →
-      `temp_c`. ~~chamber probe → `fridge_temp_c`~~ — no chamber probe, DS18B20 #2
-      was dropped
+- [x] Probes addressed by OneWire address, never by bus order. DS18B20 #1 hangs in
+      the fridge air: `chamber_temp` → `fridge_temp_c` (it published `vessel_temp` →
+      `temp_c` until 2026-11-27, relabelled in the app). Vessel probe `vessel_temp` →
+      `temp_c` comes back with DS18B20 #2 on the fermenter wall
 - [ ] **Deferred with temp control:** `thermostat` climate with
       `min_cooling_off_time` / `min_cooling_run_time`. BrewPi protected the
       compressor. Nothing does now unless this is set

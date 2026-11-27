@@ -50,10 +50,11 @@ columns = [
     { topic = "ispindel/ispindel-1/interval", column = "interval" },
 ]
 
-# ESPHome's default state topic is <node>/sensor/<sensor>/state.
+# ESPHome's default state topic is <node>/sensor/<sensor>/state. DS18B20 #1 hangs in
+# the fridge air. `vessel_temp`, the beer's `temp_c`, comes back with #2 on the
+# fermenter wall.
 [[device]]
 name = "esp32-1"
 columns = [
-    { topic = "esp32-1/sensor/vessel_temp/state", column = "vessel_temp" },
     { topic = "esp32-1/sensor/chamber_temp/state", column = "chamber_temp" },
 ]

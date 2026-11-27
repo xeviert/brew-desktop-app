@@ -282,6 +282,12 @@ mod tests {
         let config = parse(EXAMPLE).unwrap();
         assert_eq!(config.devices.len(), 2);
         assert_eq!(config.devices[0].columns[0].column, "tilt");
+        let esp32: Vec<&str> = config.devices[1]
+            .columns
+            .iter()
+            .map(|c| c.column.as_str())
+            .collect();
+        assert_eq!(esp32, ["chamber_temp"], "DS18B20 #1 is fridge air");
     }
 
     #[test]

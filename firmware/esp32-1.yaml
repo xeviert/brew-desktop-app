@@ -32,9 +32,9 @@ one_wire:
     pin: GPIO13
 
 sensor:
-  # Topic: esp32-1/sensor/vessel_temp/state.
+  # Topic: esp32-1/sensor/chamber_temp/state.
   - platform: dallas_temp
     address: 0x1b000000d27af828
-    name: vessel_temp
+    name: chamber_temp
     accuracy_decimals: 2
     update_interval: 30s

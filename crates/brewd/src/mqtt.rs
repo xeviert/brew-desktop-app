@@ -261,7 +261,7 @@ mod tests {
             ),
             device(
                 "esp32-1",
-                &[("esp32-1/sensor/vessel_temp/state", "vessel_temp")],
+                &[("esp32-1/sensor/chamber_temp/state", "chamber_temp")],
             ),
         ];
         let journals = devices
@@ -276,7 +276,7 @@ mod tests {
 
         ingest.on_message(message("ispindel/i1/tilt", "45.2", now));
         ingest.on_message(message("ispindel/i1/unmapped", "x", now));
-        ingest.on_message(message("esp32-1/sensor/vessel_temp/state", "18.4", now));
+        ingest.on_message(message("esp32-1/sensor/chamber_temp/state", "18.4", now));
         ingest.on_message(message("ispindel/i1/gravity", "1.012", now));
 
         let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
@@ -284,7 +284,7 @@ mod tests {
             read("ispindel-1.csv"),
             "time,tilt,gravity\n1790000000,45.2,1.012\n"
         );
-        assert_eq!(read("esp32-1.csv"), "time,vessel_temp\n1790000000,18.4\n");
+        assert_eq!(read("esp32-1.csv"), "time,chamber_temp\n1790000000,18.4\n");
     }
 
     /// `run` against a broker nobody is listening on: the pump retries in the
