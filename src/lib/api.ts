@@ -24,7 +24,15 @@ export interface Config {
 	gravity: { ispindel_unit: IspindelUnit | null };
 	stability: { window_hours: number; slope_sg_per_day: number; fg_band: number };
 	health: { battery_warn_v: number; rssi_warn_dbm: number };
-	alerts: { temp_rate_delta_c: number; temp_rate_window_hours: number; overdue_grace_hours: number };
+	alerts: {
+		temp_rate_delta_c: number;
+		temp_rate_window_hours: number;
+		overdue_grace_hours: number;
+		temp_stall_c: number;
+		temp_stall_window_hours: number;
+		temp_reverse_c: number;
+		temp_reverse_window_hours: number;
+	};
 	export: { dialect: ExportDialect };
 	money: { default_currency: Currency };
 }

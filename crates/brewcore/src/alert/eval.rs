@@ -30,10 +30,6 @@ pub const TEMP_CLEAR_MARGIN_C: f64 = 0.3;
 /// threshold. A 5 min iSpindle on weak Wi-Fi drops a send or two most hours; the
 /// Home card still says so at 15 min, but a push is for a device that sank or died.
 pub const SILENT_ALERT_FLOOR_SECS: i64 = 3600;
-/// How long a band from a newly started schedule step waits for the beer to get into
-/// it before judging anyway. A diacetyl rest free-rises over a day; a crash takes one.
-pub const TEMP_ARM_SECS: i64 = DAY;
-
 const DAY: i64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -266,13 +262,8 @@ fn temperature(watch: &Watch, buffers: &Buffers, out: &mut Vec<Condition>) {
         watch.temp_min_c.is_none_or(|lo| v >= lo) && watch.temp_max_c.is_none_or(|hi| v <= hi)
     };
     if let Some(since) = watch.band_since {
-        let deadline = since.saturating_add_secs(TEMP_ARM_SECS);
-        let armed = points
-            .iter()
-            .find(|&&(t, v)| t >= since && (inside(v) || t >= deadline))
-            .map(|&(t, _)| t);
-        // Not there yet: whatever the old band raised no longer applies.
-        let Some(armed) = armed else {
+        let smoothed = rolling_median(&points, since);
+        let Some(&(_, first)) = smoothed.first() else {
             for (rule, end) in [
                 (Rule::TempHigh, watch.temp_max_c),
                 (Rule::TempLow, watch.temp_min_c),
@@ -284,52 +275,211 @@ fn temperature(watch: &Watch, buffers: &Buffers, out: &mut Vec<Condition>) {
             push(out, Rule::TempRate, Verdict::Clear);
             return;
         };
-        points.retain(|&(t, _)| t >= armed);
+        let heading = match (watch.temp_min_c, watch.temp_max_c) {
+            (_, Some(hi)) if first > hi => Some(Heading::Down(hi)),
+            (Some(lo), _) if first < lo => Some(Heading::Up(lo)),
+            _ => None,
+        };
+        let arrived = smoothed
+            .iter()
+            .find(|&&(_, v)| heading.is_none_or(|h| h.reached(v)))
+            .map(|&(t, _)| t);
+        points.retain(|&(t, _)| t >= arrived.unwrap_or(since));
+        if let (None, Some(heading)) = (arrived, heading) {
+            approaching(watch, heading, &points, &smoothed, out);
+            return;
+        }
     }
     if let Some(hi) = watch.temp_max_c {
-        let verdict = band(
-            &points,
-            |v| v > hi,
-            |v| v <= hi - TEMP_CLEAR_MARGIN_C,
-            "above",
-            hi,
-        );
-        push(out, Rule::TempHigh, verdict);
+        push(out, Rule::TempHigh, above(&points, hi));
     }
     if let Some(lo) = watch.temp_min_c {
-        let verdict = band(
-            &points,
-            |v| v < lo,
-            |v| v >= lo + TEMP_CLEAR_MARGIN_C,
-            "below",
-            lo,
-        );
-        push(out, Rule::TempLow, verdict);
+        push(out, Rule::TempLow, below(&points, lo));
     }
     push(out, Rule::TempRate, rate(watch, &points, inside));
 }
 
+fn above(points: &[(Timestamp, f64)], hi: f64) -> Verdict {
+    band(
+        points,
+        |v| v > hi,
+        |v| v <= hi - TEMP_CLEAR_MARGIN_C,
+        "above",
+        hi,
+    )
+}
+
+fn below(points: &[(Timestamp, f64)], lo: f64) -> Verdict {
+    band(
+        points,
+        |v| v < lo,
+        |v| v >= lo + TEMP_CLEAR_MARGIN_C,
+        "below",
+        lo,
+    )
+}
+
+/// Which way a new step's band lies from where the beer started it, and the edge it
+/// is heading for.
+#[derive(Debug, Clone, Copy)]
+enum Heading {
+    /// Cooling toward this `temp_max_c`: a crash, a ramp down.
+    Down(f64),
+    /// Warming toward this `temp_min_c`: a diacetyl free-rise.
+    Up(f64),
+}
+
+impl Heading {
+    fn reached(self, v: f64) -> bool {
+        match self {
+            Self::Down(hi) => v <= hi,
+            Self::Up(lo) => v >= lo,
+        }
+    }
+
+    /// How far `to` is past `from` toward the band.
+    fn gain(self, from: f64, to: f64) -> f64 {
+        match self {
+            Self::Down(_) => from - to,
+            Self::Up(_) => to - from,
+        }
+    }
+
+    /// The reading nearest the band.
+    fn best(self, points: &[(Timestamp, f64)]) -> Option<(Timestamp, f64)> {
+        let by_value = |a: &&(Timestamp, f64), b: &&(Timestamp, f64)| a.1.total_cmp(&b.1);
+        match self {
+            Self::Down(_) => points.iter().min_by(by_value),
+            Self::Up(_) => points.iter().max_by(by_value),
+        }
+        .copied()
+    }
+}
+
+/// The beer is on its way to a new step's band and not there yet. The near edge
+/// judges the trend rather than the reading: a ramp that turns back or stops getting
+/// anywhere raises, one still on its way doesn't. The far edge is live as ever, and
+/// a rate on the way in is the ramp itself.
+fn approaching(
+    watch: &Watch,
+    heading: Heading,
+    points: &[(Timestamp, f64)],
+    smoothed: &[(Timestamp, f64)],
+    out: &mut Vec<Condition>,
+) {
+    let trend = approach(watch, heading, smoothed);
+    let (high, low) = match heading {
+        Heading::Down(_) => (Some(trend), watch.temp_min_c.map(|lo| below(points, lo))),
+        Heading::Up(_) => (watch.temp_max_c.map(|hi| above(points, hi)), Some(trend)),
+    };
+    if let Some(v) = high {
+        push(out, Rule::TempHigh, v);
+    }
+    if let Some(v) = low {
+        push(out, Rule::TempLow, v);
+    }
+    push(out, Rule::TempRate, Verdict::Clear);
+}
+
+/// Over the smoothed readings since the band began. Reversing: the newest has backed
+/// off the reverse window's nearest-to-band reading by the set amount. Stalled: the
+/// stall window's nearest-to-band reading gets no closer, by the set amount, than the
+/// nearest before it — records rather than endpoints, so the creep back between two
+/// steps of a staircase doesn't count. Stalled waits for a window's worth.
+fn approach(watch: &Watch, heading: Heading, smoothed: &[(Timestamp, f64)]) -> Verdict {
+    let (Some(&(newest, now)), Some(band)) = (smoothed.last(), band_text(watch)) else {
+        return Verdict::Clear;
+    };
+    let p = &watch.params;
+    let subject = watch
+        .step
+        .as_ref()
+        .filter(|s| Some(s.started) == watch.band_since)
+        .map_or_else(String::new, |s| format!("{}: ", s.name));
+
+    let recent = &smoothed[smoothed
+        .partition_point(|&(t, _)| t < newest.saturating_add_secs(-p.temp_reverse_window_secs))..];
+    let Some((turned, best)) = heading.best(recent) else {
+        return Verdict::Unknown;
+    };
+    let against = heading.gain(now, best);
+    if against >= p.temp_reverse_c {
+        let word = match heading {
+            Heading::Down(_) => "rising",
+            Heading::Up(_) => "falling",
+        };
+        return Verdict::Raise {
+            detail: format!(
+                "{subject}{now:.1} °C, {word} {against:.1} °C over {}, band {band}",
+                span(turned.secs_until(newest))
+            ),
+        };
+    }
+
+    let split = smoothed
+        .partition_point(|&(t, _)| t < newest.saturating_add_secs(-p.temp_stall_window_secs));
+    let stall = heading
+        .best(&smoothed[..split])
+        .zip(heading.best(&smoothed[split..]))
+        .map(|((_, before), (_, within))| (before, within, heading.gain(before, within)));
+    if let Some((before, within, gained)) = stall {
+        if gained < p.temp_stall_c {
+            let word = match heading {
+                Heading::Down(_) => "lowest",
+                Heading::Up(_) => "highest",
+            };
+            return Verdict::Raise {
+                detail: format!(
+                    "{subject}{now:.1} °C, no progress toward {band} in {} \
+                     ({word} {before:.1} → {within:.1} °C)",
+                    span(p.temp_stall_window_secs)
+                ),
+            };
+        }
+    }
+
+    let steady = against <= p.temp_reverse_c - TEMP_CLEAR_MARGIN_C
+        && stall.is_none_or(|(_, _, gained)| gained >= p.temp_stall_c + TEMP_CLEAR_MARGIN_C);
+    if steady {
+        Verdict::Clear
+    } else {
+        Verdict::Unknown
+    }
+}
+
+/// "2–4 °C", "≤ 4 °C", "≥ 17 °C".
+fn band_text(watch: &Watch) -> Option<String> {
+    match (watch.temp_min_c, watch.temp_max_c) {
+        (Some(lo), Some(hi)) => Some(format!("{lo}–{hi} °C")),
+        (None, Some(hi)) => Some(format!("≤ {hi} °C")),
+        (Some(lo), None) => Some(format!("≥ {lo} °C")),
+        (None, None) => None,
+    }
+}
+
+/// Each reading from `from` on as the median of the [`TEMP_CONFIRM_SECS`] up to it, so
+/// a lifted probe or an open door doesn't move it.
+fn rolling_median(raw: &[(Timestamp, f64)], from: Timestamp) -> Vec<(Timestamp, f64)> {
+    let start = raw.partition_point(|&(t, _)| t < from);
+    (start..raw.len())
+        .map(|i| {
+            let t = raw[i].0;
+            let lo = raw.partition_point(|&(u, _)| u < t.saturating_add_secs(-TEMP_CONFIRM_SECS));
+            (t, median(raw[lo..=i].iter().map(|&(_, v)| v).collect()))
+        })
+        .collect()
+}
+
 /// Raised when the temperature moved more than the set change within the set window
-/// while staying in the band. Over a rolling median of [`TEMP_CONFIRM_SECS`], so a
-/// lifted probe doesn't count, and only since the reading came into the band, so a
-/// ramp into a new one doesn't either. Out of the band is the band rules' to say.
+/// while staying in the band. Over [`rolling_median`], so a lifted probe doesn't
+/// count, and only since the reading came into the band, so a ramp into a new one
+/// doesn't either. Out of the band is the band rules' to say.
 fn rate(watch: &Watch, points: &[(Timestamp, f64)], inside: impl Fn(f64) -> bool) -> Verdict {
     let Some(&(newest, _)) = points.last() else {
         return Verdict::Unknown;
     };
     let p = &watch.params;
-    let from = newest.saturating_add_secs(-p.temp_rate_window_secs);
-    let raw = &points
-        [points.partition_point(|&(t, _)| t < from.saturating_add_secs(-TEMP_CONFIRM_SECS))..];
-    let smoothed: Vec<(Timestamp, f64)> = raw
-        .iter()
-        .enumerate()
-        .filter(|&(_, &(t, _))| t >= from)
-        .map(|(i, &(t, _))| {
-            let lo = raw.partition_point(|&(u, _)| u < t.saturating_add_secs(-TEMP_CONFIRM_SECS));
-            (t, median(raw[lo..=i].iter().map(|&(_, v)| v).collect()))
-        })
-        .collect();
+    let smoothed = rolling_median(points, newest.saturating_add_secs(-p.temp_rate_window_secs));
     let in_band = smoothed
         .iter()
         .rposition(|&(_, v)| !inside(v))
@@ -695,21 +845,171 @@ mod tests {
         assert!(raised(verdict(&conds, Rule::TempLow)), "{conds:?}");
     }
 
-    #[test]
-    fn a_band_never_reached_is_judged_after_a_day() {
+    /// A step "Ramp down" ticked at 0 with the band `lo`–`hi`.
+    fn ramp_watch(lo: f64, hi: f64) -> Watch {
         let mut w = temp_watch();
-        (w.temp_min_c, w.temp_max_c, w.band_since) = (Some(0.0), Some(2.0), Some(at(0)));
-        let stuck = |end: i64| {
-            buffers(
-                "esp32",
-                "vessel_temp",
-                (0..=end / (15 * MIN)).map(|i| (i * 15 * MIN, 8.0)),
-            )
+        (w.temp_min_c, w.temp_max_c, w.band_since) = (Some(lo), Some(hi), Some(at(0)));
+        w.step = Some(StepWatch {
+            id: 3,
+            name: "Ramp down".into(),
+            started: at(0),
+            min_hours: Some(48.0),
+            target_sg: None,
+        });
+        w
+    }
+
+    /// An iSpindle every 5 min, ±0.06 °C, from `f(hour)` up to `end`.
+    fn probe(end: i64, seed: u64, f: impl Fn(f64) -> f64) -> Buffers {
+        let mut rng = Rng::new(seed);
+        buffers(
+            "esp32",
+            "vessel_temp",
+            (0..=end / (5 * MIN)).map(|i| {
+                (
+                    i * 5 * MIN,
+                    f((i * 5 * MIN) as f64 / HOUR as f64) + rng.noise(0.06),
+                )
+            }),
+        )
+    }
+
+    /// An Inkbird stepped down once a day from 18 °C, as BEER-001's was: each step pulls
+    /// the beer 2.6 °C in 3 h, then it creeps back 0.6 °C over 15 h and holds — 2 °C a
+    /// day net. The seventh step goes straight to 3 °C and the beer settles there.
+    fn staircase(hour: f64) -> f64 {
+        if hour >= 144.0 {
+            return (6.0 - (hour - 144.0)).max(3.0);
+        }
+        let (day, h) = ((hour / 24.0).floor(), hour % 24.0);
+        let within = if h < 3.0 {
+            -2.6 * h / 3.0
+        } else if h < 18.0 {
+            -2.6 + 0.6 * (h - 3.0) / 15.0
+        } else {
+            -2.0
         };
-        let conds = evaluate(&w, &stuck(23 * HOUR), at(23 * HOUR));
+        18.0 - 2.0 * day + within
+    }
+
+    #[test]
+    fn a_staircase_ramp_down_never_raises_on_the_way() {
+        let w = ramp_watch(2.0, 4.0);
+        for hour in 1..=7 * 24 {
+            let end = hour * HOUR;
+            let conds = evaluate(&w, &probe(end, 1, staircase), at(end));
+            for rule in [Rule::TempHigh, Rule::TempLow, Rule::TempRate] {
+                assert!(!raised(verdict(&conds, rule)), "{hour} h: {conds:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ramp_down_turning_back_up_raises() {
+        let w = ramp_watch(2.0, 4.0);
+        // Day 2's hold, at 14 °C, climbs a degree over its 6 h.
+        let climb = |h: f64| staircase(h) + (h - 42.0).clamp(0.0, 6.0) / 6.0;
+        let conds = evaluate(&w, &probe(43 * HOUR, 2, climb), at(43 * HOUR));
         assert_eq!(verdict(&conds, Rule::TempHigh), &Verdict::Clear);
-        let conds = evaluate(&w, &stuck(25 * HOUR), at(25 * HOUR));
-        assert!(raised(verdict(&conds, Rule::TempHigh)), "{conds:?}");
+
+        let conds = evaluate(&w, &probe(48 * HOUR, 2, climb), at(48 * HOUR));
+        let Verdict::Raise { detail } = verdict(&conds, Rule::TempHigh) else {
+            panic!("{conds:?}");
+        };
+        assert!(detail.starts_with("Ramp down: "), "{detail}");
+        assert!(detail.contains(" °C, rising "), "{detail}");
+        assert!(detail.ends_with(", band 2–4 °C"), "{detail}");
+    }
+
+    #[test]
+    fn a_ramp_stuck_short_of_its_band_raises_a_stall() {
+        let w = ramp_watch(2.0, 4.0);
+        let stuck = |h: f64| (18.0 - 2.0 * h / 3.0).max(16.0);
+        let conds = evaluate(&w, &probe(24 * HOUR, 3, stuck), at(24 * HOUR));
+        assert_eq!(verdict(&conds, Rule::TempHigh), &Verdict::Clear);
+
+        let conds = evaluate(&w, &probe(39 * HOUR, 3, stuck), at(39 * HOUR));
+        let Verdict::Raise { detail } = verdict(&conds, Rule::TempHigh) else {
+            panic!("{conds:?}");
+        };
+        assert!(detail.starts_with("Ramp down: "), "{detail}");
+        assert!(
+            detail.contains(" °C, no progress toward 2–4 °C in 1 d 12 h"),
+            "{detail}"
+        );
+        assert!(detail.contains("(lowest 16."), "{detail}");
+    }
+
+    #[test]
+    fn a_crash_that_overshoots_the_band_raises_low() {
+        let w = ramp_watch(2.0, 4.0);
+        let crash = |h: f64| (18.0 - 3.0 * h).max(0.5);
+        let conds = evaluate(&w, &probe(7 * HOUR, 4, crash), at(7 * HOUR));
+        let Verdict::Raise { detail } = verdict(&conds, Rule::TempLow) else {
+            panic!("{conds:?}");
+        };
+        assert!(detail.contains("below 2.0 °C"), "{detail}");
+        assert_eq!(verdict(&conds, Rule::TempHigh), &Verdict::Clear);
+    }
+
+    #[test]
+    fn a_diacetyl_free_rise_never_raises_low_on_the_way() {
+        let w = ramp_watch(17.0, 19.0);
+        let rise = |h: f64| (12.0 + 0.5 * h).min(18.0);
+        for hour in 1..=16 {
+            let end = hour * HOUR;
+            let conds = evaluate(&w, &probe(end, 5, rise), at(end));
+            for rule in [Rule::TempHigh, Rule::TempLow, Rule::TempRate] {
+                assert!(!raised(verdict(&conds, rule)), "{hour} h: {conds:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_rise_falling_back_raises_low() {
+        let w = ramp_watch(17.0, 19.0);
+        let back = |h: f64| {
+            if h < 8.0 {
+                12.0 + 0.5 * h
+            } else {
+                16.0 - 0.25 * (h - 8.0)
+            }
+        };
+        let conds = evaluate(&w, &probe(12 * HOUR, 6, back), at(12 * HOUR));
+        let Verdict::Raise { detail } = verdict(&conds, Rule::TempLow) else {
+            panic!("{conds:?}");
+        };
+        assert!(detail.contains(" °C, falling "), "{detail}");
+        assert!(detail.ends_with(", band 17–19 °C"), "{detail}");
+    }
+
+    #[test]
+    fn a_new_band_with_no_readings_or_little_history_says_nothing() {
+        let w = ramp_watch(2.0, 4.0);
+        let conds = evaluate(&w, &Buffers::new(), at(HOUR));
+        for rule in [Rule::TempHigh, Rule::TempLow, Rule::TempRate] {
+            assert_eq!(verdict(&conds, rule), &Verdict::Clear, "{rule:?}");
+        }
+
+        let conds = evaluate(&w, &probe(HOUR, 7, |_| 18.0), at(HOUR));
+        for rule in [Rule::TempHigh, Rule::TempLow, Rule::TempRate] {
+            assert_eq!(verdict(&conds, rule), &Verdict::Clear, "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn a_band_with_no_step_says_so_without_one() {
+        let mut w = ramp_watch(0.0, 2.0);
+        w.step = None;
+        let conds = evaluate(&w, &probe(40 * HOUR, 8, |_| 8.0), at(40 * HOUR));
+        let Verdict::Raise { detail } = verdict(&conds, Rule::TempHigh) else {
+            panic!("{conds:?}");
+        };
+        assert!(!detail.starts_with("Ramp down"), "{detail}");
+        assert!(
+            detail.contains(" °C, no progress toward 0–2 °C in 1 d 12 h"),
+            "{detail}"
+        );
     }
 
     #[test]

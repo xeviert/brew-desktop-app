@@ -1608,8 +1608,14 @@ unchecked. Schedule-driven alerts followed on 2026-11-22.
       when the one before it is done, the first at the pitch. Ticked by a
       `step_done` event, so the timeline is the record. A W-34/70 lager template.
       **Refined:** the current step's band is the alert band, ahead of the batch's
-      own and the yeast's, and a new step's band waits until the beer gets into it
-      (or a day passes), so a free-rise or a crash doesn't raise on the way. The
+      own and the yeast's. Until the beer gets into a new step's band, its near edge
+      judges the trend, not the reading (2026-12-01, after BEER-001's ramp down
+      raised at a fixed day's grace): over the 10 min median, it raises only if the
+      beer backs off `[alerts]` `temp_reverse_c` (0.8 °C) within
+      `temp_reverse_window_hours` (6 h), or sets no new record toward the band by
+      `temp_stall_c` (0.5 °C) in `temp_stall_window_hours` (36 h — an Inkbird
+      stepped 2 °C a day leaves the beer creeping back most of a degree between
+      steps). The far edge stays live, so a crash's overshoot raises. The
       TOSNA ⅓-break dose is a step with a gravity target
 - [x] Rule: schedule step due, and overdue (due + grace, nothing logged). "Done"
       is the matching `batch_ingredient` or `batch_event`, not a checkbox — the

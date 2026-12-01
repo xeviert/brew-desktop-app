@@ -142,6 +142,10 @@ fn save_then_load_round_trips() {
             temp_rate_delta_c: 3.0,
             temp_rate_window_hours: 2.0,
             overdue_grace_hours: 6.0,
+            temp_stall_c: 1.0,
+            temp_stall_window_hours: 48.0,
+            temp_reverse_c: 1.5,
+            temp_reverse_window_hours: 4.0,
         },
         export: Export {
             dialect: ExportDialect::ExcelFr,

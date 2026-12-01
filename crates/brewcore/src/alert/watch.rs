@@ -45,6 +45,14 @@ pub struct GravityFeed {
 pub const TEMP_RATE_DELTA_C_DEFAULT: f64 = 2.0;
 pub const TEMP_RATE_WINDOW_SECS_DEFAULT: i64 = 3 * 3_600;
 pub const OVERDUE_GRACE_SECS_DEFAULT: i64 = 12 * 3_600;
+/// An Inkbird stepped down 2 °C a day leaves the beer creeping back up most of a degree
+/// between steps, so a day can show under half a degree of net progress. A day and a
+/// half spans a step.
+pub const TEMP_STALL_C_DEFAULT: f64 = 0.5;
+pub const TEMP_STALL_WINDOW_SECS_DEFAULT: i64 = 36 * 3_600;
+/// That creep tops out near half a degree over 6 h.
+pub const TEMP_REVERSE_C_DEFAULT: f64 = 0.8;
+pub const TEMP_REVERSE_WINDOW_SECS_DEFAULT: i64 = 6 * 3_600;
 
 /// The alert rules' own thresholds, from `[alerts]` in the desktop's config.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -56,6 +64,33 @@ pub struct AlertParams {
     pub temp_rate_window_secs: i64,
     /// [`super::Rule::Overdue`]: this long past due.
     pub overdue_grace_secs: i64,
+    // The approach rules, while the beer heads for a new step's band. Defaulted so a
+    // set from a desktop that predates them still reads.
+    /// Stalled: less progress toward the band than this…
+    #[serde(default = "default_temp_stall_c")]
+    pub temp_stall_c: f64,
+    /// …over this long.
+    #[serde(default = "default_temp_stall_window_secs")]
+    pub temp_stall_window_secs: i64,
+    /// Reversing: this far back the wrong way…
+    #[serde(default = "default_temp_reverse_c")]
+    pub temp_reverse_c: f64,
+    /// …within this long.
+    #[serde(default = "default_temp_reverse_window_secs")]
+    pub temp_reverse_window_secs: i64,
+}
+
+fn default_temp_stall_c() -> f64 {
+    TEMP_STALL_C_DEFAULT
+}
+fn default_temp_stall_window_secs() -> i64 {
+    TEMP_STALL_WINDOW_SECS_DEFAULT
+}
+fn default_temp_reverse_c() -> f64 {
+    TEMP_REVERSE_C_DEFAULT
+}
+fn default_temp_reverse_window_secs() -> i64 {
+    TEMP_REVERSE_WINDOW_SECS_DEFAULT
 }
 
 impl Default for AlertParams {
@@ -64,6 +99,10 @@ impl Default for AlertParams {
             temp_rate_delta_c: TEMP_RATE_DELTA_C_DEFAULT,
             temp_rate_window_secs: TEMP_RATE_WINDOW_SECS_DEFAULT,
             overdue_grace_secs: OVERDUE_GRACE_SECS_DEFAULT,
+            temp_stall_c: TEMP_STALL_C_DEFAULT,
+            temp_stall_window_secs: TEMP_STALL_WINDOW_SECS_DEFAULT,
+            temp_reverse_c: TEMP_REVERSE_C_DEFAULT,
+            temp_reverse_window_secs: TEMP_REVERSE_WINDOW_SECS_DEFAULT,
         }
     }
 }
@@ -109,8 +148,8 @@ pub struct Watch {
     pub target_sg: Option<Sg>,
     pub temp_min_c: Option<f64>,
     pub temp_max_c: Option<f64>,
-    /// When the band began, if it comes from a schedule step: a newly ticked step's
-    /// band isn't judged until the beer gets there.
+    /// When the band began, if it comes from a schedule step: until the beer gets into
+    /// a newly ticked step's band, its near edge judges the approach, not the reading.
     pub band_since: Option<Timestamp>,
     pub step: Option<StepWatch>,
     pub reminders: Vec<ReminderWatch>,
@@ -190,6 +229,16 @@ impl WatchSet {
                 || p.temp_rate_window_secs <= 0
             {
                 return invalid(format!("batch {}: temp rate is not positive", w.batch_id));
+            }
+            let approach = [p.temp_stall_c, p.temp_reverse_c];
+            if !approach.iter().all(|c| c.is_finite() && *c > 0.0)
+                || p.temp_stall_window_secs <= 0
+                || p.temp_reverse_window_secs <= 0
+            {
+                return invalid(format!(
+                    "batch {}: temp stall or reverse is not positive",
+                    w.batch_id
+                ));
             }
             if p.overdue_grace_secs < 0 {
                 return invalid(format!("batch {}: overdue grace is negative", w.batch_id));
@@ -274,6 +323,31 @@ pub(crate) mod tests {
         value["watches"][0]["temp_rate"] = 1.into();
         let err = WatchSet::from_json(&serde_json::to_vec(&value).unwrap()).unwrap_err();
         assert_eq!(err.code(), "alert.invalid_watch");
+    }
+
+    #[test]
+    fn a_set_without_the_approach_params_reads_with_their_defaults() {
+        let mut value = serde_json::to_value(WatchSet::new(vec![watch(1)])).unwrap();
+        let params = value["watches"][0]["params"].as_object_mut().unwrap();
+        for key in [
+            "temp_stall_c",
+            "temp_stall_window_secs",
+            "temp_reverse_c",
+            "temp_reverse_window_secs",
+        ] {
+            params.remove(key).unwrap();
+        }
+        let set = WatchSet::from_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(set.watches[0].params, AlertParams::default());
+    }
+
+    #[test]
+    fn a_non_positive_approach_param_is_refused() {
+        let mut w = watch(1);
+        w.params.temp_stall_c = 0.0;
+        let set = WatchSet::new(vec![w]);
+        let err = WatchSet::from_json(&serde_json::to_vec(&set).unwrap()).unwrap_err();
+        assert!(err.to_string().contains("stall or reverse"), "{err}");
     }
 
     #[test]

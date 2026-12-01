@@ -26,7 +26,8 @@
   type Draft = Omit<Config, "sync" | "health" | "alerts"> & {
     sync: { poll_interval_secs: number | null };
     health: { battery_warn_v: number | null; rssi_warn_dbm: number | null };
-    alerts: {
+    // The approach thresholds have no field; they ride along unchanged.
+    alerts: Omit<Config["alerts"], "temp_rate_delta_c" | "temp_rate_window_hours" | "overdue_grace_hours"> & {
       temp_rate_delta_c: number | null;
       temp_rate_window_hours: number | null;
       overdue_grace_hours: number | null;
@@ -111,7 +112,7 @@
         ...snapshot,
         sync: { poll_interval_secs },
         health: { battery_warn_v, rssi_warn_dbm },
-        alerts: { temp_rate_delta_c, temp_rate_window_hours, overdue_grace_hours },
+        alerts: { ...snapshot.alerts, temp_rate_delta_c, temp_rate_window_hours, overdue_grace_hours },
       });
       onsaved(stored);
       saved = true;
