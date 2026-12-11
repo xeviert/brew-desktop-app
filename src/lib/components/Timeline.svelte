@@ -204,7 +204,8 @@
 
   .line {
     display: flex;
-    gap: 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
     align-items: baseline;
     padding: 0.1rem 0;
   }

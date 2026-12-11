@@ -180,8 +180,8 @@
       </dd>
 
       {#if card.devices.length > 0}
-        <dt>Devices</dt>
-        <dd><Devices devices={card.devices} {syncs} /></dd>
+        <dt class="wide">Devices</dt>
+        <dd class="wide"><Devices devices={card.devices} {syncs} /></dd>
       {/if}
     </dl>
   {/if}
@@ -198,7 +198,7 @@
 
   dl {
     display: grid;
-    grid-template-columns: max-content 1fr;
+    grid-template-columns: max-content minmax(0, 1fr);
     gap: 0.25rem 1rem;
     margin: 0;
   }
@@ -209,6 +209,16 @@
 
   dd {
     margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* The devices grid needs the card's full width. */
+  .wide {
+    grid-column: 1 / -1;
+  }
+
+  dt.wide {
+    margin-top: 0.5rem;
   }
 
   .muted {

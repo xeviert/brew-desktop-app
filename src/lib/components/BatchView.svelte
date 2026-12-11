@@ -218,7 +218,7 @@
   @media (min-width: 1100px) {
     .screen {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 30rem;
+      grid-template-columns: minmax(0, 1fr) clamp(30rem, 32vw, 38rem);
       gap: 1.5rem;
       align-items: start;
     }

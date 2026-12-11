@@ -58,7 +58,7 @@
 <style>
   ul {
     display: grid;
-    grid-template-columns: max-content 4rem 84px 5rem 1fr;
+    grid-template-columns: minmax(7rem, max-content) 4rem 84px 5rem minmax(0, 1fr);
     gap: 0.25rem 0.75rem;
     align-items: center;
     list-style: none;
@@ -72,7 +72,8 @@
   }
 
   .name {
-    min-width: 7rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   svg {
